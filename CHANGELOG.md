@@ -5,6 +5,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-07-25
+
+### Fixed
+- Panel showed no bodies on the current experimental build. The game refactored power transmission behind two new interfaces (`IEnergyTransferFacilityOrModule` / `IEnergyReceiverFacilityOrModule`) and retyped `EnergyTransferFacility.TransferTargetInfo.receiverFacility` from `EnergyReceiverFacility` to the interface. The old binding no longer resolved at runtime, so the body scan aborted before any rows were built.
+
+### Added
+- Orbital power transmission support: `EnergyTransferModule` and `EnergyReceiverModule` (new in this game build) now appear in the facility sub-table alongside their surface facility counterparts.
+
+### Changed
+- Status dots are drawn larger again, and sit vertically centred against their label. The `●` glyph is no longer supplied by the game's own font, so TextMeshPro was substituting it from a fallback asset with smaller metrics and the dots rendered at roughly half their intended size.
+
 ## [1.2.1] - 2026-06-16
 
 ### Fixed

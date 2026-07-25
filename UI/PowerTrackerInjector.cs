@@ -312,6 +312,18 @@ namespace PowerTracker.UI
             return (btn, img);
         }
 
+        // Every status dot in the mod goes through here. The ● glyph (U+25CF) is drawn
+        // by TMP at whatever size the font asset supplying it dictates — since the game
+        // font stopped carrying it, TMP falls back to an asset with smaller metrics and
+        // the dot renders about half its old size. Scale it back up; tune DotScale here.
+        // <size> scales the glyph about the text baseline, not about its own centre, so
+        // an enlarged dot rides high next to the label. <voffset> pushes it back down —
+        // roughly -(scale-1) x the glyph's centre height. Retune both together.
+        private  const  string DotScale   = "180%";
+        private  const  string DotVOffset = "-0.25em";
+        internal static string Dot(string hex)
+            => $"<color={hex}><voffset={DotVOffset}><size={DotScale}>●</size></voffset></color>";
+
         private static TextMeshProUGUI MakeButtonLabel(GameObject parent, TMP_FontAsset font)
         {
             GameObject labelGO = new GameObject("Label", typeof(RectTransform));
@@ -320,7 +332,7 @@ namespace PowerTracker.UI
             lrt.anchorMin = Vector2.zero; lrt.anchorMax = Vector2.one; lrt.sizeDelta = Vector2.zero;
             TextMeshProUGUI tmp = labelGO.AddComponent<TextMeshProUGUI>();
             if (font != null) tmp.font = font;
-            tmp.text = "<color=#44BB44>●</color>  POWER";
+            tmp.text = $"{Dot("#44BB44")}  POWER";
             tmp.fontSize = 11f; tmp.alignment = TextAlignmentOptions.Center;
             tmp.color = Color.white; tmp.raycastTarget = false;
             return tmp;
@@ -421,8 +433,9 @@ namespace PowerTracker.UI
         private Dictionary<string, List<string>> _lastBodyFacilityNames  = new Dictionary<string, List<string>>();
         private Dictionary<string, string>        _lastBodySprites        = new Dictionary<string, string>();
         private Dictionary<string, string>        _lastFacilitySpriteIds  = new Dictionary<string, string>();
-        // receiver facility → source body name (rebuilt every RefreshRows)
-        private Dictionary<EnergyReceiverFacility, string> _receiverSources = new Dictionary<EnergyReceiverFacility, string>();
+        // receiver facility/module → source body name (rebuilt every RefreshRows)
+        private Dictionary<IEnergyReceiverFacilityOrModule, string> _receiverSources
+            = new Dictionary<IEnergyReceiverFacilityOrModule, string>();
 
         // ── Body-level row ────────────────────────────────────────────────────
         private class BodyRowCache
@@ -1052,13 +1065,13 @@ namespace PowerTracker.UI
                 }
 
                 // Build receiver-to-source-body map (used by GetFacilityInfos)
-                _receiverSources = new Dictionary<EnergyReceiverFacility, string>();
+                _receiverSources = new Dictionary<IEnergyReceiverFacilityOrModule, string>();
                 foreach (var bd in bodies)
                 {
                     if (bd.Data?.ListFacility == null) continue;
                     foreach (Facility fac in bd.Data.ListFacility)
                     {
-                        if (!(fac is EnergyTransferFacility xmit) || xmit.Enabled <= 0) continue;
+                        if (!(fac is IEnergyTransferFacilityOrModule xmit) || fac.Enabled <= 0) continue;
                         foreach (var t in xmit.Targets)
                         {
                             if (t.receiverFacility != null)
@@ -1073,7 +1086,7 @@ namespace PowerTracker.UI
                                 var tBody = bodies.FirstOrDefault(x => x.OI.ObjectName == tName);
                                 if (tBody.Data?.ListFacility != null)
                                     foreach (Facility tf in tBody.Data.ListFacility)
-                                        if (tf is EnergyReceiverFacility rf && !_receiverSources.ContainsKey(rf))
+                                        if (tf is IEnergyReceiverFacilityOrModule rf && !_receiverSources.ContainsKey(rf))
                                             _receiverSources[rf] = bd.OI.ObjectName;
                             }
                         }
@@ -1286,7 +1299,7 @@ namespace PowerTracker.UI
                 {
                     var links = infos[i].TransferLinks ?? new List<TransferLink>();
                     bool subExp = fr.TransferExpanded;
-                    bool isXmit = infos[i].Fac is EnergyTransferFacility;
+                    bool isXmit = infos[i].Fac is IEnergyTransferFacilityOrModule;
 
                     // Create box on first use (or if xmit/recv type changed)
                     if (links.Count > 0 && (fr.TransferBoxGO == null || fr.IsXmitBox != isXmit))
@@ -1329,6 +1342,12 @@ namespace PowerTracker.UI
             }
         }
 
+        // EnergyProductionFacility and EnergyProductionModule declare EnergyProduction
+        // separately — no shared base exposes it.
+        private static double GetEnergyProduction(Facility fac)
+            => fac is EnergyProductionFacility epf ? epf.EnergyProduction
+             : fac is EnergyProductionModule   epm ? epm.EnergyProduction : 0.0;
+
         private static bool HasEnergyFacilities(ObjectInfoData data)
         {
             if (data?.ListFacility == null) return false;
@@ -1338,7 +1357,7 @@ namespace PowerTracker.UI
                 if (fac.Quantity <= 0) continue;
                 if (fac.facilityDescriptor?.energyProductionData == null) continue;
                 if (fac.facilityDescriptor.energyProductionData.energyProduction > 0) return true;
-                if (fac is EnergyTransferFacility || fac is EnergyReceiverFacility) return true;
+                if (fac is IEnergyTransferFacilityOrModule || fac is IEnergyReceiverFacilityOrModule) return true;
             }
             return false;
         }
@@ -1354,15 +1373,14 @@ namespace PowerTracker.UI
                 if (fac.Quantity <= 0) continue;
                 if (fac.facilityDescriptor?.energyProductionData == null) continue;
 
-                bool isTransfer = fac is EnergyTransferFacility || fac is EnergyReceiverFacility;
+                bool isTransfer = fac is IEnergyTransferFacilityOrModule || fac is IEnergyReceiverFacilityOrModule;
                 if (!isTransfer && fac.facilityDescriptor.energyProductionData.energyProduction <= 0) continue;
 
                 double gen;
-                if (fac is EnergyTransferFacility xmit2)
+                if (fac is IEnergyTransferFacilityOrModule xmit2)
                     gen = xmit2.PowerTransfered;
                 else
-                    gen = fac is EnergyProductionFacility epf ? epf.EnergyProduction
-                        : fac is EnergyProductionModule   epm ? epm.EnergyProduction : 0.0;
+                    gen = GetEnergyProduction(fac);
 
                 var inputArr = fac.facilityDescriptor.energyProductionData.input;
                 ResourceDefinition primaryRes = (!isTransfer && inputArr != null && inputArr.Length > 0)
@@ -1388,7 +1406,7 @@ namespace PowerTracker.UI
                 catch { }
 
                 List<TransferLink> transferLinks = null;
-                if (fac is EnergyTransferFacility xmit3)
+                if (fac is IEnergyTransferFacilityOrModule xmit3)
                 {
                     transferLinks = new List<TransferLink>();
                     foreach (var t in xmit3.Targets)
@@ -1399,12 +1417,12 @@ namespace PowerTracker.UI
                         transferLinks.Add(new TransferLink { IsXmit = true, PeerName = tName, Power = pwr, Ratio = t.ratio });
                     }
                 }
-                else if (fac is EnergyReceiverFacility recv)
+                else if (fac is IEnergyReceiverFacilityOrModule recv)
                 {
                     transferLinks = new List<TransferLink>();
                     string src;
                     if (!_receiverSources.TryGetValue(recv, out src)) src = "?";
-                    transferLinks.Add(new TransferLink { IsXmit = false, PeerName = src, Power = recv.EnergyProduction, Ratio = 0f });
+                    transferLinks.Add(new TransferLink { IsXmit = false, PeerName = src, Power = GetEnergyProduction(fac), Ratio = 0f });
                 }
 
                 result.Add(new FacilityInfo
@@ -1612,7 +1630,7 @@ namespace PowerTracker.UI
             string toggle     = !b.HasFacilities ? "  "
                 : cache.Expanded ? "<color=#888888>-</color> " : "<color=#888888>+</color> ";
 
-            cache.NameCol.text  = $"{toggle}<color={dotHex}>●</color>  {icon}{b.OI.ObjectName}";
+            cache.NameCol.text  = $"{toggle}{PowerTrackerInjector.Dot(dotHex)}  {icon}{b.OI.ObjectName}";
             cache.NameCol.color = Color.white;
 
             cache.GenCol.text   = FormatPower(b.Gen);
@@ -1648,7 +1666,7 @@ namespace PowerTracker.UI
                 bool hasLinks = fi.TransferLinks != null && fi.TransferLinks.Count > 0;
                 string toggle = !hasLinks ? "  "
                     : fr.TransferExpanded ? "<color=#888888>-</color> " : "<color=#888888>+</color> ";
-                bool isXmit = fi.Fac is EnergyTransferFacility;
+                bool isXmit = fi.Fac is IEnergyTransferFacilityOrModule;
                 string arrow = isXmit ? "<color=#5599BB>→</color>" : "<color=#55BB88>←</color>";
                 fr.NameCol.text  = $"   {toggle}{arrow} {facIcon}{fi.Fac.Name ?? "?"}";
                 fr.NameCol.color = disabled ? new Color(0.40f, 0.40f, 0.40f) : new Color(0.70f, 0.70f, 0.70f);
@@ -1874,7 +1892,7 @@ namespace PowerTracker.UI
             if (IndicatorLabel == null) return;
             string dotHex = severity == Severity.Critical ? "#FF3333"
                 : severity == Severity.Warning ? "#FF9900" : "#44BB44";
-            IndicatorLabel.text = $"<color={dotHex}>●</color>  POWER";
+            IndicatorLabel.text = $"{PowerTrackerInjector.Dot(dotHex)}  POWER";
             if (Mover != null) Mover.IsCritical = severity == Severity.Critical;
         }
 
@@ -1939,8 +1957,8 @@ namespace PowerTracker.UI
                 {
                     _flashTimer = 0f; _flashOn = !_flashOn;
                     FlashLabel.text = _flashOn
-                        ? "<color=#FF3333>●</color>  POWER"
-                        : "<color=#1A0000>●</color>  POWER";
+                        ? $"{PowerTrackerInjector.Dot("#FF3333")}  POWER"
+                        : $"{PowerTrackerInjector.Dot("#1A0000")}  POWER";
                 }
             }
             if (_canvasRT != null)
